@@ -1,7 +1,0 @@
-# Install PyTorch with CUDA first (see README), then: pip install -r requirements.txt
-transformers>=4.51
-peft>=0.14
-accelerate>=1.0
-safetensors
-# optional, only for configs with load_in_4bit = true (QLoRA):
-# bitsandbytes>=0.45

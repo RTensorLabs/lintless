@@ -1,0 +1,14 @@
+# Pipeline smoke test (CPU, minutes): fine-tunes the tiny FLAME model from
+# FLAME/configs/rust-smoke.toml. It checks that everything runs; the outputs will be poor.
+base_run = "../FLAME/runs/rust-smoke"
+train_file = "data/train.jsonl"
+test_file = "data/test.jsonl"
+epochs = 2
+micro_batch_size = 4
+grad_accum_steps = 2
+lr = 1e-3
+min_lr = 1e-4
+warmup_steps = 5
+eval_every = 10
+eval_batches = 4
+log_every = 5

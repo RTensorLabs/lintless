@@ -1,16 +1,17 @@
 # Lintless
 
-A small model that **explains and fixes Rust compiler errors**, and the first practical
-application of the [FLAME](https://github.com/RTensorLabs/FLAME) project.
+**The FLAME Rust base model, fine-tuned to explain and fix Rust compiler errors.** It is the
+first application of [FLAME](https://github.com/RTensorLabs/FLAME) and is written entirely in
+Rust: data pipeline, fine-tuning (FLAME's trainer), evaluation and the `fix` tool.
 
 ~~~text
-$ python -m lintless fix src/main.rs
+$ lintless fix src/main.rs
 error[E0384]: cannot assign twice to immutable variable `count`
  --> main.rs:5:13
   ...
-error[E0384]: cannot assign twice to immutable variable `count`. ... Fix: `count` is modified
+── Lintless ──
+error[E0384]: cannot assign twice to immutable variable `count`. … Fix: `count` is modified
 later, so it must be declared mutable: `let mut count`.
-
 ```rust
 fn main() {
     let mut count = 0;
@@ -19,127 +20,138 @@ fn main() {
 
 ## How it works
 
-1. **Data without labelling.** Take Rust code that compiles, break it the way people really
-   do (drop `mut`, forget a `&`, remove a `.clone()`, typo a variable, wrong type annotation,
-   missing `?`, missing `use`, …), and let `rustc` / `cargo check` produce the real
-   diagnostic. The original code is the fix. Clippy lints with machine-applicable
-   suggestions are a second source.
-2. **Fine-tune a small code model with LoRA.** The default is Qwen2.5-Coder-0.5B-Instruct,
-   which fits easily in 8 GB and trains in about 1–2 hours. A 1.5 B 4-bit (QLoRA) config is included too.
-3. **Evaluate objectively.** For every held-out sample, splice the model's fix back into the
-   file and **compile it**. Always compare against the base model without fine-tuning.
-4. **Use it.** `lintless fix file.rs` explains the first error and optionally applies the fix.
+```text
+FLAME Rust base model (FLAME/configs/rust-30m.toml, pre-trained on Rust code)
+        │
+        │  + Lintless data: compiling Rust → one-line mutation → real rustc error → original = fix
+        ▼
+lintless train   → full fine-tune with FLAME's trainer (pausable), loss only on the answer
+lintless eval    → splice each fix back into the file and COMPILE it; compare with rustc's own suggestions
+lintless fix     → explain + fix the first error in a file (optionally apply it)
+```
 
-Why not train from scratch with FLAME? A from-scratch Rust base model takes weeks on a laptop
-(see `FLAME/docs/hardware-and-time-estimates.md`), while a pretrained code model already knows
-Rust. Once the FLAME base model exists, the same data and prompt format fine-tune it too
-(see [`docs/roadmap.md`](docs/roadmap.md)).
+1. **Data without labelling.** Take Rust that compiles, break one line the way people really
+   do (drop `mut`, forget `&`, remove `.clone()`, typo a variable, wrong type, missing `?`,
+   missing `use`, …), and let `rustc` / `cargo check` produce the real diagnostic. The
+   original code is the fix. Clippy lints with machine-applicable fixes are a second source.
+2. **Fine-tune the FLAME base model** on `diagnostic + code → explanation + fixed code`, using
+   the base model's own tokenizer and FLAME's trainer (same pause/resume, checkpoints, ETA).
+3. **Evaluate by compiling.** A fix counts only if the file type-checks afterwards. The
+   baseline is rustc's own suggestions ("help: consider making this binding mutable"):
+   Lintless is useful where it beats the compiler.
 
 ## Setup
 
-Needs Python ≥ 3.11 and Rust (`rustc`/`cargo` on PATH, since they generate the data and check fixes).
+Clone next to FLAME (Lintless depends on `../FLAME/crates/flame`):
 
 ```bash
-git clone https://github.com/RTensorLabs/lintless && cd lintless
-python3 -m venv .venv && source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install torch --index-url https://download.pytorch.org/whl/cu124   # PyTorch with CUDA
-pip install -r requirements.txt
-pip install bitsandbytes                                     # only for configs/qwen-1.5b.toml
-python -m pytest tests -q                                    # fast tests, no GPU needed
+mkdir -p ~/code && cd ~/code
+git clone https://github.com/RTensorLabs/FLAME
+git clone https://github.com/RTensorLabs/lintless
+cd lintless
+cargo build --release --features cuda      # or without --features cuda for CPU
+cargo test --release                        # includes an end-to-end fine-tune test (~5 s)
+```
+
+The binary is `target/release/lintless` (written `lintless` below). Rust (`rustc`, `cargo`)
+must be on PATH; it generates the data and checks the fixes. CUDA setup: `FLAME/docs/setup.md`.
+
+## Step 0: the base model (in FLAME, the long part)
+
+Lintless fine-tunes `FLAME/runs/rust-30m`. Train it following `FLAME/README.md` and
+`FLAME/docs/roadmap.md` ("Building the Rust corpus"):
+
+```bash
+cd ~/code/FLAME
+flame train --config configs/rust-30m.toml --run runs/rust-30m --max-minutes 45   # repeat until done
+```
+
+That is ≈ 13–50 GPU hours, 2–8 weeks of evenings and weekends. **Collect the Lintless data
+while it trains** (step 1 only uses the CPU).
+
+To try the whole pipeline in a few minutes first, use the tiny smoke base model:
+
+```bash
+cd ~/code/FLAME
+REG=$(ls -d ~/.cargo/registry/src/*/ | head -1)     # Rust sources cargo has downloaded
+flame tokenizer train --input $REG --ext rs --vocab-size 2048 --out data/tokenizers/rust-smoke-2k.json --sample-mb 5
+flame prepare --input $REG --ext rs --tokenizer data/tokenizers/rust-smoke-2k.json --out data/rust-smoke
+flame train --config configs/rust-smoke.toml --run runs/rust-smoke
+cd ~/code/lintless   # then steps 1–4 with --config configs/smoke.toml --run runs/smoke
 ```
 
 ## Step 1: collect data (CPU; seconds to hours)
 
 ```bash
 # a) the bundled seed programs (15 files → ~110 samples, a few seconds)
-python -m lintless collect-seeds --seeds seeds --out data/raw/seeds.jsonl
+lintless collect-seeds --seeds seeds --out data/raw/seeds.jsonl
 
-# b) MORE seeds = better model. Add standalone programs to seeds/ (any .rs that compiles
-#    alone with `rustc --edition 2021`), e.g. your exercises or Rust by Example snippets.
+# b) MORE seeds = better model: add standalone programs to seeds/ (anything that compiles
+#    alone with `rustc --edition 2021`): exercises, Rust by Example, your own small programs
 
-# c) real projects: mutate a cargo project (1–5 s per sample; runs on the CPU, so you can do
-#    this on weekday evenings while not training)
-python -m lintless collect-project ~/code/FLAME --out data/raw/flame.jsonl --max-samples 1500
-python -m lintless collect-project ~/code/some-other-crate --out data/raw/other.jsonl
+# c) real projects: mutate a cargo project in a scratch copy (1–5 s per sample)
+lintless collect-project ~/code/FLAME --out data/raw/flame.jsonl --max-samples 1500
+lintless collect-project ~/code/flame-research --out data/raw/research.jsonl
 
 # d) clippy lints with automatic fixes
-python -m lintless collect-clippy ~/code/some-crate --out data/raw/clippy.jsonl
+lintless collect-clippy ~/code/some-crate --out data/raw/clippy.jsonl
 
-# merge + split into train/test BY FILE (test files never appear in training)
-python -m lintless split data/raw/*.jsonl --out data
+# merge + split train/test BY FILE (test files never appear in training)
+lintless split data/raw/*.jsonl --out data
 ```
 
-Aim for **2 000–10 000 samples** before training seriously; ~100 is only enough to check the pipeline.
-Details: [`docs/data-pipeline.md`](docs/data-pipeline.md).
+Aim for **2 000–10 000 samples**. Details: [`docs/data-pipeline.md`](docs/data-pipeline.md).
 
-## Step 2: train (≈ 1–2 h for 0.5 B on an RTX 3070 Ti laptop)
+## Step 2: fine-tune (≈ 10–40 min on an RTX 3070 Ti laptop)
 
 ```bash
-python -m lintless train --config configs/qwen-0.5b.toml
+lintless train --config configs/finetune-30m.toml --run runs/lintless-30m
 ```
 
-**Pausing**, same as FLAME:
+Pausing works exactly as in FLAME:
 
 | you want to… | do this |
 |---|---|
-| stop now | **Ctrl+C** once (saves a checkpoint, then exits; twice = quit without saving) |
-| train only for the time you have | `--max-minutes 45` |
-| stop from elsewhere | create an empty file `runs/lintless-0.5b/PAUSE` |
+| stop now | **Ctrl+C** once (saves, then exits; twice = quit without saving) |
+| train for the time you have | `--max-minutes 45` |
+| stop from elsewhere | create an empty file `runs/lintless-30m/PAUSE` |
 | resume | **run the same command again** |
-| start over | `--fresh` (old run renamed, not deleted) |
-
-A checkpoint is also written every 10 minutes and every `save_steps` steps.
-
-The first run downloads the base model (~1 GB for 0.5 B, ~3 GB for 1.5 B) from Hugging Face.
+| progress / time left | `flame status --run runs/lintless-30m` |
+| start over | `--fresh` (the old run is renamed, never deleted) |
 
 ## Step 3: evaluate
 
 ```bash
-# the baseline: the base model with no fine-tuning
-python -m lintless evaluate --no-adapter --test data/test.jsonl --out runs/eval
-# the fine-tuned model
-python -m lintless evaluate --adapter runs/lintless-0.5b/final --test data/test.jsonl --out runs/eval
+lintless eval --run runs/lintless-30m --test data/test.jsonl
 ```
 
-Metrics: **compiles** (the fix type-checks after splicing it back in), **exact** (it equals
-the original code), **code named** (the explanation cites the right `E0xxx`), and has code.
-They're reported overall and per error code. See [`docs/evaluation.md`](docs/evaluation.md).
+Prints, per error code: **Lintless compiles** (the fix type-checks), **rustc-suggestion
+compiles** (the baseline), **exact** (identical to the original) and **code named** (the
+explanation cites the right `E0xxx`). Saved to `runs/lintless-30m/eval/`. See
+[`docs/evaluation.md`](docs/evaluation.md).
 
 ## Step 4: use it
 
 ```bash
-python -m lintless fix path/to/main.rs                          # explain + show the fix
-python -m lintless fix path/to/main.rs --apply                  # write it (keeps main.rs.bak)
-python -m lintless fix src/lib.rs --cargo-dir path/to/project   # use cargo check for crates
-python -m lintless merge --adapter runs/lintless-0.5b/final --out runs/lintless-0.5b/merged
+lintless fix path/to/main.rs                              # explain + show the fix
+lintless fix path/to/main.rs --apply                      # write it (keeps main.rs.bak)
+lintless fix src/lib.rs --cargo-dir path/to/project       # use cargo check for crates
 ```
 
-## Time on an RTX 3070 Ti laptop (≈ 6 h/week of training time)
+## Time on an RTX 3070 Ti laptop (≈ 6 h of training per week)
 
 | step | time |
 |---|---|
-| collect seeds | seconds |
-| collect 2 000 project samples | 1–3 h CPU (no GPU needed) |
-| train 0.5 B LoRA (5 000 samples × 2 epochs) | **1–2 h**, one weekend session |
-| train 1.5 B QLoRA | **3–6 h**, 1–2 weekends |
-| evaluate 500 samples | 15–30 min |
+| FLAME Rust base model (30 M, context 1024) | 13–50 h GPU ⇒ **2–8 weeks** |
+| collect seeds | seconds (CPU) |
+| collect 2 000 project samples | 1–3 h (CPU; run it while the base model trains) |
+| fine-tune (5 000 samples × 3 epochs) | **10–40 min** GPU |
+| evaluate 500 samples | 30–80 min (no KV cache in FLAME yet) |
 
-More in [`docs/training-and-hardware.md`](docs/training-and-hardware.md).
+## Documentation
 
-## Layout
-
-Full explanation of the code and the reasons behind it: [`docs/developer-guide.md`](docs/developer-guide.md).
-
-```text
-lintless/diagnostics.py   run rustc / cargo, parse JSON diagnostics, rustc --explain
-lintless/mutations.py     mutation operators (one line each, line count preserved)
-lintless/collect.py       seeds / project / clippy collection, train-test split by file
-lintless/prompts.py       the single prompt format (train = eval = fix)
-lintless/train.py         LoRA/QLoRA fine-tuning (only answer tokens are trained)
-lintless/pause.py         Ctrl+C / time budget / PAUSE file / periodic checkpoints
-lintless/evaluate.py      compile-based evaluation
-lintless/fix.py           the `fix` command
-configs/                  training configs
-seeds/                    standalone Rust programs used to generate data
-docs/                     documentation
-```
+- [`docs/developer-guide.md`](docs/developer-guide.md): code tour, data flow, **every design decision and why**, practices, how it was built and verified, how to extend.
+- [`docs/data-pipeline.md`](docs/data-pipeline.md): how samples are made, the mutation operators, the record format.
+- [`docs/finetuning.md`](docs/finetuning.md): the prompt format, fine-tuning settings, memory, pausing.
+- [`docs/evaluation.md`](docs/evaluation.md): metrics and the rustc baseline.
+- [`docs/roadmap.md`](docs/roadmap.md): what's next.

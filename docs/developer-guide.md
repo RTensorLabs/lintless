@@ -1,7 +1,7 @@
 # Lintless developer guide
 
-How the code is organised, why it is built this way, the practices it follows, how it was
-built and verified, and how to extend it.
+How the code is organised, how it sits on top of FLAME, why it is built this way, the
+practices it follows, how it was built and verified, and how to extend it.
 
 ---
 
@@ -9,152 +9,164 @@ built and verified, and how to extend it.
 
 ```text
 lintless/
-├── lintless/
-│   ├── cli.py           argparse entry point: python -m lintless <command>
-│   ├── diagnostics.py   run rustc / cargo check / cargo clippy, parse JSON diagnostics, rustc --explain
-│   ├── mutations.py     mutation operators (@operator registry)
-│   ├── collect.py       seeds / project / clippy collection, windows, records, train-test split
-│   ├── prompts.py       THE prompt format (system, user, assistant), code-block extraction
-│   ├── config.py        TrainConfig dataclass loaded from TOML
-│   ├── train.py         tokenisation with masked prompt, collator, LoRA/QLoRA training
-│   ├── pause.py         PauseControl TrainerCallback (Ctrl+C, time budget, PAUSE file, periodic save)
-│   ├── infer.py         Fixer: base model + adapter → reply + extracted code
-│   ├── evaluate.py      compile-based evaluation, per-code summary
-│   └── fix.py           the `fix` command
-├── seeds/               15 standalone programs that compile with `rustc --edition 2021`
-├── configs/             qwen-0.5b.toml (LoRA bf16), qwen-1.5b.toml (QLoRA 4-bit)
-├── tests/               fast tests: no model download, no GPU
+├── Cargo.toml            depends on FLAME via path = "../FLAME/crates/flame"
+├── src/
+│   ├── main.rs           CLI: collect-seeds, collect-project, collect-clippy, split, train, eval, fix
+│   ├── lib.rs            module list
+│   ├── diagnostics.rs    run rustc / cargo check / clippy, parse JSON diagnostics, rustc --explain,
+│   │                     apply the compiler's suggested edits (for the baseline and clippy data)
+│   ├── mutations.rs      13 one-line mutation operators (OPERATORS table)
+│   ├── collect.rs        Record format, code windows, seed/project/clippy collection, split by file
+│   ├── prompt.rs         THE prompt format (used by training, eval and fix), code extraction
+│   ├── sft.rs            records → token ids + answer-only loss mask → FLAME Batches (BatchSource)
+│   ├── finetune.rs       fine-tune a FLAME run with FLAME's Trainer; load_run() for eval/fix
+│   ├── infer.rs          Fixer: greedy generation until <|endoftext|>, extract the fix
+│   ├── evaluate.rs       compile-based evaluation + rustc-suggestion baseline, per-code table
+│   └── fix.rs            the `fix` command
+├── tests/pipeline.rs     data correctness, split, fine-tune pause/resume/load/generate end to end
+├── configs/              finetune-30m.toml (the real one), smoke.toml (tiny CPU test)
+├── seeds/                15 standalone programs that compile with `rustc --edition 2021`
 └── docs/
 ```
+
+Reading order: `prompt.rs` (what the model sees) → `collect.rs` + `mutations.rs` (where the data
+comes from) → `sft.rs` + `finetune.rs` (how it is trained) → `evaluate.rs`.
 
 ## 2. Data flow
 
 ```text
-seeds/*.rs ──check_file()──► compiles? ──all_mutations()──► one-line mutation
-   ──check_file()──► error diagnostic? ──make_record()──► JSONL record
-                                                         (broken window, fixed window, rendered
-                                                          diagnostic, explanation, broken_file)
-raw/*.jsonl ──split()──► data/train.jsonl, data/test.jsonl      (by source file)
-train.jsonl ──tokenize_sample()──► input_ids + labels (prompt = -100) ──Trainer + LoRA──► adapter
-test.jsonl ──Fixer.fix()──► reply ──extract_code()──► splice into broken_file ──rustc──► compiles?
+seeds/*.rs ─ check_file() ─► compiles? ─ all_mutations() ─► one-line change
+   ─ check_file() ─► error? ─ make_record() ─► Record (window of broken + fixed code, rendered
+                                              diagnostic, templated explanation, whole broken file)
+raw/*.jsonl ─ split() ─► data/train.jsonl, data/test.jsonl            (by source file, FNV hash)
+
+train.jsonl ─ is_val() ─► ~5% validation / 95% train
+            ─ sft::encode() with the BASE tokenizer ─► ids + answer_start (prompt tokens masked)
+            ─ SftData (BatchSource) ─► FLAME Trainer (from the base weights) ─► runs/<name>/
+
+test.jsonl ─ Fixer::fix() (greedy) ─► reply ─ extract_code() ─► splice into broken file ─ rustc ─► compiles?
+           ─ rustc suggestions applied to the broken file ─ rustc ─► baseline compiles?
 ```
 
-## 3. Design decisions and why
+## 3. How it uses FLAME
 
-**Fine-tune a pretrained code model, not a FLAME model (for now).** Lintless has to be useful
-soon; a from-scratch Rust model is weeks of laptop time away. The data format and prompts are
-model-agnostic, so the FLAME model can be swapped in later (roadmap v3). This also gives the
-research a baseline: how does a 30 M domain model compare with a 0.5 B general one?
+| FLAME piece | used for |
+|---|---|
+| `Transformer`, `build_transformer`, `checkpoint::load_weights` | load the base model's architecture and best weights |
+| `Tokenizer` | the base model's own tokenizer, copied into the run |
+| `Trainer` + `BatchSource` | the fine-tune: pause/resume, periodic checkpoints, validation, best model, ETA |
+| `Batch::mask` / `lm_loss` with a mask | answer-only loss |
+| `generate` (temperature 0, stop at EOS) | inference |
+| `RunConfig` | the run directory is a valid FLAME run (`flame status` works on it) |
 
-**Python + Hugging Face for this repo.** LoRA, 4-bit quantisation, chat templates and
-tensor-core bf16 training are mature there and would take months to rebuild in Candle. The
-split is deliberate: FLAME (Rust) for understanding and owning the stack; Lintless (Python)
-to ship a useful tool quickly.
+The only Lintless-specific training code is `SftData` (about 60 lines). Everything else is FLAME.
 
-**Self-supervised data through mutation.** Human-labelled "error + fix" pairs don't exist at
-scale, and scraping Q&A sites gives noisy, unverifiable data. Mutating compiling code gives
-unlimited samples where the error is real (produced by rustc) and the fix is
-guaranteed correct (the original code).
+## 4. Design decisions and why
 
-**Mutations change exactly one line and keep the line count.** Then the broken and fixed
-windows cover the same line range, splicing is trivial, and evaluation can put a model's fix
-back into the file and compile it. Operators that would add or remove lines are out of scope for now.
+**A fine-tune of the FLAME base model.** This is the plan from the research notes (base
+model → diagnostic data → instruction tuning → Lintless). It keeps the stack in Rust and owned
+end to end, and it answers a real question: is a small from-scratch domain model useful? A
+first prototype fine-tuned an external pretrained model in Python; it was replaced because it
+didn't match that plan.
 
-**Mutations that still compile are thrown away.** Only real errors become training data.
+**Full fine-tune, not LoRA.** At 30 M parameters the full optimizer state is ~0.5 GB, and
+full fine-tuning is simpler and usually better than LoRA at this size.
 
-**Show the whole file if ≤ 60 lines, otherwise ±20 lines around the error.** Short programs
-fit easily in context; long files must be windowed. The window is written into the prompt
-(`main.rs, lines 12-52`) so line numbers in the diagnostic still make sense.
+**Self-supervised data by mutation.** Labelled error/fix pairs don't exist at scale;
+scraped Q&A is noisy and unverifiable. Mutating compiling code gives unlimited samples where
+the error is real (rustc produced it) and the fix is guaranteed correct (the original).
 
-**Temporary paths are rewritten to the real file name.** Found in testing: rustc's rendered
-output contained `/tmp/tmpXXXX/main.rs`. That would teach the model meaningless paths and
-leak machine details into the data.
+**One-line, line-count-preserving mutations.** Broken and fixed windows cover the same line
+range, so a fix can be spliced back and compiled. Mutations that still compile are discarded.
 
-**Explanations are templated**: error line + first paragraph of `rustc --explain` + the
-mutation's fix hint. There are no human explanations; this template is accurate by
-construction. A later version could use a bigger model to write richer explanations
-(distillation) and keep only those whose fix compiles.
+**Small windows (whole file ≤ 20 lines, else ±8 lines) and diagnostics trimmed to 30
+lines.** A full sample must fit the base model's 1024-token context (why 1024: see
+`FLAME/docs/developer-guide.md`, "Context length"). Measured on the seeds: ~620 tokens on
+average with a small 2k tokenizer, and 2 of 101 samples were too long; the real 8k tokenizer
+compresses code better. Over-long samples are skipped and counted, never silently truncated.
 
-**Train/test split by source file, via a hash.** Different mutations of the same file are
-near-duplicates; a per-sample split would put them on both sides and inflate the scores.
-The hash makes the split stable when files are added.
+**Plain-text section markers** (`<|diagnostic|>`, `<|code|>`, `<|fix|>`). FLAME's tokenizer
+has one special token; adding more would change the base model's vocabulary. BPE learns the
+markers quickly.
 
-**One prompt module used by training, evaluation and `fix`.** A prompt mismatch between
-training and use silently destroys fine-tuning gains, so there is exactly one definition.
+**Answer-only loss.** Prompt tokens have mask 0. Otherwise most of the loss would go to
+predicting compiler output and code the model is simply given.
 
-**Loss only on the answer.** Prompt tokens are labelled -100. The model should learn to
-produce explanations and fixes, not to predict compiler output.
+**Batches padded to their longest example**, not to the full context: 30–50% less compute
+at typical sample lengths.
 
-**Tokenisation via the chat template, with a fallback.** The prompt is rendered with
-`add_generation_prompt=True`; the full conversation is rendered and checked to start with the
-prompt. If a template renders differently (some do), the answer is tokenised separately and
-appended.
+**Validation carved from the training records** (deterministic ~5% by id). The best checkpoint
+is chosen on it, so the test set stays untouched until `eval`.
 
-**LoRA on all attention + MLP projections, r = 16.** This is the standard strong default for
-small models, with ≈ 9 M trainable parameters for 0.5 B. QLoRA (4-bit NF4 with double
-quantisation) for 1.5 B, so it fits in 8 GB.
+**Split by source file with a stable FNV hash.** Mutations of the same file are
+near-duplicates; a per-sample split would put them on both sides and inflate scores. FNV
+instead of `std::hash` because std's hasher isn't guaranteed stable across Rust versions.
 
-**Hugging Face `Trainer` + a custom callback for pausing**, instead of a hand-written loop.
-Trainer checkpoints already contain the optimizer, scheduler, RNG and data position, so
-resume is correct out of the box. The callback adds FLAME's stop behaviour: signals set a
-flag, and at the next step end the callback sets `should_save` + `should_training_stop`. A
-second Ctrl+C raises `KeyboardInterrupt` so you can always get out.
+**Temp paths rewritten** in rendered diagnostics (found in testing): otherwise every sample
+contains a random `/tmp/…` path.
 
-**`warmup_steps` computed from a ratio**, not `warmup_ratio`. Found in testing: Transformers
-5.x removed `warmup_ratio`. An integer `warmup_steps` works on both 4.x and 5.x.
+**Templated explanations**: error line + first paragraph of `rustc --explain` + the
+mutation's hint. They are accurate by construction. Richer explanations (e.g. distilled
+from a bigger model, kept only if the fix compiles) are a later improvement.
 
-**Evaluation = compile the fix.** Exact match undercounts (many correct fixes exist) and
-text similarity overcounts. "Does it type-check after splicing?" is objective. The base model
-without the adapter is always evaluated as the baseline.
+**The baseline is rustc's own suggestions.** Comparing against "no fix" would be
+meaningless. The honest question is whether Lintless fixes things *the compiler doesn't
+already tell you how to fix*.
 
-**`fix --apply` keeps a `.bak`**: never destroy the user's code.
+**The run directory is self-contained** (architecture, tokenizer copy, frozen config), so
+`eval`/`fix` need only `--run`, and a later change to the base run can't silently break
+a fine-tuned model.
 
-## 4. Practices
+**`fix --apply` keeps a `.rs.bak`**; `collect-project` mutates a scratch copy and restores
+every file. Never destroy the user's code.
 
-- Tests (`python -m pytest tests -q`, ~5 s, no GPU and no download):
-  - operators never add lines;
-  - collected samples are real errors, and splicing the reference fix restores the exact
-    original file, which compiles;
-  - no temp paths leak;
-  - the split never shares files;
-  - prompt/extract round-trip;
-  - the PAUSE file stops training.
-- Heavy imports (torch, transformers, peft) are inside functions, so data collection and
-  tests work without a GPU stack installed.
-- Every collection step prints counts; `split` prints the error-code distribution so imbalance is visible.
-- Never touch the user's project: `collect-project` mutates a scratch copy.
+## 5. Practices
 
-## 5. How it was built and verified
+Tests (`cargo test --release`, ~5 s, only needs `rustc`):
 
-1. Wrote the 15 seed programs, covering mutability, borrowing, `String`/`&str`, `Vec`,
-   `HashMap`, structs/impl, traits/dyn, iterators/closures, `Option`/`Result`/`?`, enums/match
-   and generics. Verified that each compiles with zero warnings.
-2. `diagnostics.py` → `mutations.py` → `collect.py`: 112 samples from 15 seeds in 2 s.
-   Distribution: E0425 49, E0308 30, E0596 14, E0277 6, E0382 5, E0384 4, …
-3. Found and fixed: temp paths in the rendered diagnostics.
-4. `prompts.py`, `config.py`, `pause.py`, `train.py`, `infer.py`, `evaluate.py`, `fix.py`, `cli.py`.
-5. Hugging Face was unreachable from the build machine, so I built a **tiny local Qwen2
-   model** (2 layers, hidden 64, an 800-token BPE with a chat template) and ran:
-   - train with `--max-minutes 0.02` → paused at step 1/26 with a checkpoint;
-   - the same command again → resumed and finished 26/26, adapter saved; `sessions.log` shows both sessions;
-   - `evaluate --limit 3` and `fix` on a real broken file: run end to end.
-   This found the `warmup_ratio` incompatibility with Transformers 5.x.
-6. Tests written; all 5 pass.
+| test | property |
+|---|---|
+| `operators_are_single_line` | mutations never add lines; key operators produce the expected edit |
+| `seed_samples_are_real_errors_and_reference_fix_restores_the_file` | every sample really fails to compile; splicing the reference fix gives back the exact original; no temp paths |
+| `split_never_shares_files` | train and test share no source file |
+| `mask_covers_answer_only` | the loss mask covers exactly the answer + EOS |
+| `batches_are_deterministic_and_cover_epochs` | same step → same batch; one epoch = every example exactly once |
+| `answer_roundtrip` | prompt/answer formatting and code extraction agree |
+| `finetune_pauses_resumes_and_evaluates` | builds a tiny FLAME base run, fine-tunes 1 step, pauses, resumes, loads the run and generates |
 
-**Not yet verified:** training the real Qwen model (it needs the download and your GPU),
-bitsandbytes 4-bit on your machine, and `collect-project` / `collect-clippy` on large crates.
+Before committing: `cargo fmt && cargo clippy --all-targets && cargo test --release`.
 
-## 6. How to extend
+## 6. How it was built and verified
 
-**A mutation operator**: in `mutations.py`, write a generator decorated with `@operator` that
-yields `Mutation(name, line_index, new_line, hint)`. Keep it one line, no newlines. Run
-`collect-seeds` and check how many samples it produces and which error codes.
+1. The first version (Python + a pretrained model) established the data design: mutation
+   operators, windows, split by file, compile-based eval, rustc `--explain` explanations.
+2. **Rebuilt in Rust on FLAME**, porting that design: `diagnostics` → `mutations` →
+   `collect` → `prompt` → `sft` → `finetune` → `infer` → `evaluate` → `fix` → CLI.
+3. FLAME got a tiny `configs/rust-smoke.toml` and the `rust-30m` context went to 1024.
+4. **End-to-end run on CPU:**
+   - a smoke base model trained on Rust sources from the cargo registry (1.5 min; val loss 6.2 → 5.2);
+   - `collect-seeds`: 112 samples in 2.3 s; split into 101 train / 11 test;
+   - fine-tune with `--steps 5` (paused), then resumed to 24/24 (val loss 4.56 → 3.98);
+   - `eval --limit 4`: all columns computed; the rustc-suggestion baseline fixed 2 of 4;
+   - `fix` on a real broken file.
 
-**A data source**: produce records with `make_record(...)` so they share the format. Include
-`broken_file` and `window` if evaluation should compile fixes.
+   The tiny model's output is nonsense, as expected; this checks the pipeline, not quality.
+5. Tests written (4 unit + 3 integration), clippy clean. Doc examples use `~~~` fences because
+   nested ```` ``` ```` blocks were being compiled as Rust doctests.
 
-**A different base model**: change `base_model` in a config. For non-Qwen/LLaMA
-architectures, set `target_modules` to that model's projection names.
+**Not yet verified:** a real fine-tune of `rust-30m` (it doesn't exist yet), the CUDA build,
+and `collect-project` / `collect-clippy` on large crates.
 
-**Richer explanations**: replace `build_explanation` output with model-written text, but keep
-only samples whose fix still compiles.
+## 7. How to extend
+
+**A mutation operator:** write `fn my_op(lines: &[String]) -> Vec<Mutation>` in `mutations.rs`
+(one line changed, no `\n` in `new_line`, a clear `hint`) and add it to `OPERATORS`. Run
+`collect-seeds` to see how many samples it produces and which error codes.
+
+**A data source:** produce `Record`s with `make_record`. Set `broken_file` if `eval` should
+compile fixes for it.
+
+**A different prompt:** change only `prompt.rs`. Training, eval and fix all follow, but
+earlier fine-tunes become incompatible (retrain).
+
+**A bigger or different base model:** point `base_run` at any FLAME run.

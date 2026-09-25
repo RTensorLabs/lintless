@@ -21,7 +21,7 @@ really compiles.
 | `collect-project` | any cargo project that builds | 1–5 s/sample | real-world code; mutations run in a scratch copy, the original is never touched |
 | `collect-clippy` | any cargo project | one clippy run | only machine-applicable, line-preserving suggestions |
 
-## Mutation operators (`lintless/mutations.py`)
+## Mutation operators (`src/mutations.rs`)
 
 | operator | example | typical error |
 |---|---|---|
@@ -37,11 +37,11 @@ really compiles.
 | `remove_use` | delete a `use` line | E0433, E0412, E0425 |
 | `int_type_swap` | `: i32` → `: u64` | E0308 |
 | `iterate_by_value` | `for x in &v` → `for x in v` | E0382 |
-| `remove_return_value` | `Ok(x)` → `x` | E0308 |
+| `remove_ok_wrapper` | `Ok(x)` → `x` | E0308 |
 
 Every operator changes exactly one line and keeps the line count, so the broken and fixed
 windows line up. Mutations that still compile are discarded. **Adding an operator** is a
-~10-line function with the `@operator` decorator. The most valuable next ones are lifetime
+~10-line function added to the `OPERATORS` table. The most valuable next ones are lifetime
 errors (E0106, E0597), borrow conflicts (E0499, E0502) and trait-bound errors (E0277).
 
 ## Record format (`data/*.jsonl`)
@@ -55,12 +55,15 @@ errors (E0106, E0597), borrow conflicts (E0499, E0502) and trait-bound errors (E
  "broken_file": "<whole broken file, seeds only>"}
 ```
 
-Code shown to the model: the whole file if it is ≤ 60 lines, otherwise ±20 lines around the error.
+Code shown to the model: the whole file if it is ≤ 20 lines, otherwise ±8 lines around the
+error (`--whole-file` / `--context` flags). Small windows keep a sample (diagnostic + code +
+explanation + fix) at ≈ 500–700 tokens, inside the base model's 1024-token context. Samples
+that are still too long are skipped at fine-tuning time, and the count is printed.
 Temporary paths are rewritten to the real file name.
 
 ## Train/test split
 
-`split` assigns **whole source files** to train or test, using a hash of the path. The model
+`split` assigns **whole source files** to train or test, using a stable FNV hash of the path. The model
 is always tested on code it never saw. A random per-sample split would put near-identical
 mutations of the same file on both sides and inflate the scores.
 
@@ -73,3 +76,4 @@ mutations of the same file on both sides and inflate the scores.
   by `code` before `split` if one code is > 30% of the data.
 - **Licences**: generating training data from crates you downloaded is fine for personal use;
   don't redistribute the dataset without checking the licences.
+- **Collect while the base model trains**: collection only uses the CPU (rustc / cargo check).

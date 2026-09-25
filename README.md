@@ -18,6 +18,8 @@ fn main() {
     ...
 ~~~
 
+**Step-by-step: [`docs/end-to-end-guide.md`](docs/end-to-end-guide.md)** (build, test, data, fine-tune, evaluate, decide, use).
+
 ## How it works
 
 ```text

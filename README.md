@@ -128,6 +128,8 @@ More in [`docs/training-and-hardware.md`](docs/training-and-hardware.md).
 
 ## Layout
 
+Full explanation of the code and the reasons behind it: [`docs/developer-guide.md`](docs/developer-guide.md).
+
 ```text
 lintless/diagnostics.py   run rustc / cargo, parse JSON diagnostics, rustc --explain
 lintless/mutations.py     mutation operators (one line each, line count preserved)

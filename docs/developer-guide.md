@@ -142,7 +142,9 @@ Before committing: `cargo fmt && cargo clippy --all-targets && cargo test --rele
    operators, windows, split by file, compile-based eval, rustc `--explain` explanations.
 2. **Rebuilt in Rust on FLAME**, porting that design: `diagnostics` → `mutations` →
    `collect` → `prompt` → `sft` → `finetune` → `infer` → `evaluate` → `fix` → CLI.
-3. FLAME got a tiny `configs/rust-smoke.toml` and the `rust-30m` context went to 1024.
+3. FLAME got a tiny `configs/rust-smoke.toml`, the base model's context went to 1024, and
+   the base model became a two-stage Rust + English model (`rust-30m-stage1/2`), with
+   technical English so the explanations are fluent.
 4. **End-to-end run on CPU:**
    - a smoke base model trained on Rust sources from the cargo registry (1.5 min; val loss 6.2 → 5.2);
    - `collect-seeds`: 112 samples in 2.3 s; split into 101 train / 11 test;
@@ -154,7 +156,7 @@ Before committing: `cargo fmt && cargo clippy --all-targets && cargo test --rele
 5. Tests written (4 unit + 3 integration), clippy clean. Doc examples use `~~~` fences because
    nested ```` ``` ```` blocks were being compiled as Rust doctests.
 
-**Not yet verified:** a real fine-tune of `rust-30m` (it doesn't exist yet), the CUDA build,
+**Not yet verified:** a real fine-tune of `rust-30m-stage2` (it doesn't exist yet), the CUDA build,
 and `collect-project` / `collect-clippy` on large crates.
 
 ## 7. How to extend

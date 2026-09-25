@@ -7,7 +7,7 @@
 - [x] compile-based evaluation + rustc-suggestion baseline, `fix` command
 - [x] end-to-end test on CPU with a tiny FLAME base model
 - [ ] collect 2 000–10 000 samples (your seeds + your crates), **while the base model trains**
-- [ ] fine-tune `FLAME/runs/rust-30m`, evaluate, record the results here
+- [ ] fine-tune `FLAME/runs/rust-30m-stage2`, evaluate, record the results here
 
 ## v2: quality
 - [ ] more operators: lifetimes (E0106, E0597), borrow conflicts (E0499, E0502), trait bounds (E0277), missing match arms (E0004)

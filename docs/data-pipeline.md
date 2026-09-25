@@ -18,7 +18,7 @@ really compiles.
 | command | input | speed | notes |
 |---|---|---|---|
 | `collect-seeds` | standalone `.rs` programs (`seeds/`) | 0.1–0.5 s/sample | fix is re-compilable at eval time |
-| `collect-project` | any cargo project that builds | 1–5 s/sample | real-world code; mutations run in a scratch copy, the original is never touched |
+| `collect-project` | any cargo project that builds | 1–5 s/sample | real-world code; mutations run in a scratch copy, the original is never touched (only a build cache is added in its `target/lintless-check/`) |
 | `collect-clippy` | any cargo project | one clippy run | only machine-applicable, line-preserving suggestions |
 
 ## Mutation operators (`src/mutations.rs`)

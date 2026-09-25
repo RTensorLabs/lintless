@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct FinetuneConfig {
-    /// FLAME run directory of the base model (e.g. "../FLAME/runs/rust-30m").
+    /// FLAME run directory of the base model (e.g. "../FLAME/runs/rust-30m-stage2").
     pub base_run: String,
     pub train_file: String,
     pub test_file: String,
@@ -160,11 +160,12 @@ pub fn run(cfg_path: &Path, run_dir: &Path, max_minutes: Option<f64>, steps: Opt
         log_every: cfg.log_every,
         checkpoint_every_minutes: cfg.checkpoint_every_minutes,
         sample_every: 0,
+        init_from: None,
     };
     let run_cfg = RunConfig {
         model: base_cfg.model.clone(),
         train: train_cfg.clone(),
-        data: DataConfig { tokenizer: tok_path.to_string_lossy().to_string(), dataset_dir: cfg.train_file.clone() },
+        data: DataConfig { tokenizer: tok_path.to_string_lossy().to_string(), dataset_dir: cfg.train_file.clone(), sources: vec![] },
     };
     flame::config::save_toml(&run_cfg, run_dir.join("config.toml"))?;
     flame::config::save_toml(&cfg, &frozen)?;

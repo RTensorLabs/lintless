@@ -1,6 +1,6 @@
 # Lintless
 
-**The FLAME Rust base model, fine-tuned to explain and fix Rust compiler errors.** It is the
+**The FLAME Rust + English base model, fine-tuned to explain and fix Rust compiler errors.** It is the
 first application of [FLAME](https://github.com/RTensorLabs/FLAME) and is written entirely in
 Rust: data pipeline, fine-tuning (FLAME's trainer), evaluation and the `fix` tool.
 
@@ -23,7 +23,7 @@ fn main() {
 ## How it works
 
 ```text
-FLAME Rust base model (FLAME/configs/rust-30m.toml, pre-trained on Rust code)
+FLAME base model (FLAME/configs/rust-30m-stage1 → stage2: Rust code + English + Rust docs + rustc errors)
         │
         │  + Lintless data: compiling Rust → one-line mutation → real rustc error → original = fix
         ▼
@@ -60,27 +60,14 @@ must be on PATH; it generates the data and checks the fixes. CUDA setup: `FLAME/
 
 ## Step 0: the base model (in FLAME, the long part)
 
-Lintless fine-tunes `FLAME/runs/rust-30m`. Train it following `FLAME/README.md` and
-`FLAME/docs/roadmap.md` ("Building the Rust corpus"):
+Lintless fine-tunes `FLAME/runs/rust-30m-stage2`: a 30 M model pre-trained in two stages on
+Rust code, English, Rust documentation and rustc's error explanations. Training it is covered
+step by step in `FLAME/docs/end-to-end-guide.md` (⑤ data → ⑧ stage 2): ≈ 13–50 GPU hours,
+2–8 weeks of evenings and weekends. **Collect the Lintless data while it trains** (step 1
+only uses the CPU).
 
-```bash
-cd ~/code/FLAME
-flame train --config configs/rust-30m.toml --run runs/rust-30m --max-minutes 45   # repeat until done
-```
-
-That is ≈ 13–50 GPU hours, 2–8 weeks of evenings and weekends. **Collect the Lintless data
-while it trains** (step 1 only uses the CPU).
-
-To try the whole pipeline in a few minutes first, use the tiny smoke base model:
-
-```bash
-cd ~/code/FLAME
-REG=$(ls -d ~/.cargo/registry/src/*/ | head -1)     # Rust sources cargo has downloaded
-flame tokenizer train --input $REG --ext rs --vocab-size 2048 --out data/tokenizers/rust-smoke-2k.json --sample-mb 5
-flame prepare --input $REG --ext rs --tokenizer data/tokenizers/rust-smoke-2k.json --out data/rust-smoke
-flame train --config configs/rust-smoke.toml --run runs/rust-smoke
-cd ~/code/lintless   # then steps 1–4 with --config configs/smoke.toml --run runs/smoke
-```
+To try the whole pipeline in minutes first, use the tiny smoke model; see
+[`docs/end-to-end-guide.md`](docs/end-to-end-guide.md) step 3.
 
 ## Step 1: collect data (CPU; seconds to hours)
 
@@ -94,6 +81,8 @@ lintless collect-seeds --seeds seeds --out data/raw/seeds.jsonl
 # c) real projects: mutate a cargo project in a scratch copy (1–5 s per sample)
 lintless collect-project ~/code/FLAME --out data/raw/flame.jsonl --max-samples 1500
 lintless collect-project ~/code/flame-research --out data/raw/research.jsonl
+git clone --depth 1 https://github.com/BurntSushi/ripgrep ~/code/extra/ripgrep
+lintless collect-project ~/code/extra/ripgrep --out data/raw/ripgrep.jsonl --max-samples 1500
 
 # d) clippy lints with automatic fixes
 lintless collect-clippy ~/code/some-crate --out data/raw/clippy.jsonl
@@ -144,7 +133,7 @@ lintless fix src/lib.rs --cargo-dir path/to/project       # use cargo check for 
 
 | step | time |
 |---|---|
-| FLAME Rust base model (30 M, context 1024) | 13–50 h GPU ⇒ **2–8 weeks** |
+| FLAME base model (30 M, 2 stages, context 1024) | 13–50 h GPU ⇒ **2–8 weeks** |
 | collect seeds | seconds (CPU) |
 | collect 2 000 project samples | 1–3 h (CPU; run it while the base model trains) |
 | fine-tune (5 000 samples × 3 epochs) | **10–40 min** GPU |

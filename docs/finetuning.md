@@ -2,7 +2,8 @@
 
 ## What is trained
 
-**All weights of the FLAME base model** (a full fine-tune). At 30 M parameters the optimizer
+The base model is `FLAME/runs/rust-30m-stage2` (set by `base_run`). **All of its weights are
+trained** (a full fine-tune). At 30 M parameters the optimizer
 state is only ~0.5 GB, so parameter-efficient methods like LoRA buy nothing here. The model
 architecture and tokenizer are exactly the base model's; they are read from the base run.
 

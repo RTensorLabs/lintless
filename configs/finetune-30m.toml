@@ -1,9 +1,10 @@
-# Fine-tune the FLAME 30 M Rust base model (FLAME/configs/rust-30m.toml) into Lintless.
+# Fine-tune the FLAME 30 M Rust + English base model (FLAME/configs/rust-30m-stage1.toml, then
+# rust-30m-stage2.toml) into Lintless.
 # Full fine-tune (all weights): at 30 M parameters that needs only ~0.5 GB of optimizer state,
 # so LoRA is unnecessary.
 # Time on an RTX 3070 Ti laptop: ≈ 10–40 min for 5 000 samples × 3 epochs.
 
-base_run = "../FLAME/runs/rust-30m"   # the FLAME run directory of the base model
+base_run = "../FLAME/runs/rust-30m-stage2"   # the FLAME run directory of the base model (after stage 2)
 train_file = "data/train.jsonl"
 test_file = "data/test.jsonl"
 

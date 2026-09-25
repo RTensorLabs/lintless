@@ -66,8 +66,8 @@ fn finetune_pauses_resumes_and_evaluates() {
     std::fs::create_dir_all(&base).unwrap();
     Tokenizer::Byte.save(base.join("tok.json")).unwrap();
     let model = ModelConfig { vocab_size: 258, d_model: 32, n_layers: 1, n_heads: 2, mlp_hidden: 0, max_seq_len: 2048, rope_theta: 10_000.0, norm_eps: 1e-5, tie_embeddings: true };
-    let train = TrainConfig { seed: 1, micro_batch_size: 1, grad_accum_steps: 1, seq_len: 8, max_steps: 1, lr: 1e-3, min_lr: 0.0, warmup_steps: 0, weight_decay: 0.0, beta1: 0.9, beta2: 0.95, eps: 1e-8, grad_clip: 1.0, eval_every: 1, eval_batches: 1, log_every: 1, checkpoint_every_minutes: 10.0, sample_every: 0 };
-    let cfg = RunConfig { model: model.clone(), train, data: DataConfig { tokenizer: base.join("tok.json").to_string_lossy().into(), dataset_dir: String::new() } };
+    let train = TrainConfig { seed: 1, micro_batch_size: 1, grad_accum_steps: 1, seq_len: 8, max_steps: 1, lr: 1e-3, min_lr: 0.0, warmup_steps: 0, weight_decay: 0.0, beta1: 0.9, beta2: 0.95, eps: 1e-8, grad_clip: 1.0, eval_every: 1, eval_batches: 1, log_every: 1, checkpoint_every_minutes: 10.0, sample_every: 0, init_from: None };
+    let cfg = RunConfig { model: model.clone(), train, data: DataConfig { tokenizer: base.join("tok.json").to_string_lossy().into(), dataset_dir: "unused".into(), sources: vec![] } };
     flame::config::save_toml(&cfg, base.join("config.toml")).unwrap();
     let (vm, _) = flame::build_transformer(&model, &candle_core::Device::Cpu, 1).unwrap();
     std::fs::create_dir_all(base.join("best")).unwrap();

@@ -1,5 +1,9 @@
 # Lintless
 
+> **New to the project?** The universal guide for all three repositories is in FLAME:
+> [`docs/universal/01-complete-guide.md`](https://github.com/RTensorLabs/FLAME/blob/main/docs/universal/01-complete-guide.md).
+> How this repo is built (diagrams): [`docs/architecture.md`](docs/architecture.md).
+
 **The FLAME Rust + English base model, fine-tuned to explain and fix Rust compiler errors.** It is the
 first application of [FLAME](https://github.com/RTensorLabs/FLAME) and is written entirely in
 Rust: data pipeline, fine-tuning (FLAME's trainer), evaluation and the `fix` tool.
